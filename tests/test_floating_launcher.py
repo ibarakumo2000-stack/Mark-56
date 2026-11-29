@@ -213,6 +213,42 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         self.assertNotIn("self._app.quit()", show_source)
 
 
+# Exercise the real Qt signal/timer handoff when the full desktop
+# dependencies are installed. Lightweight CI jobs without PyQt6 still run the
+# source-level regression checks above and skip this integration class.
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PyQt6.QtCore import QEventLoop, QTimer
+    from PyQt6.QtWidgets import QApplication
+    from floating_launcher import FloatingLauncher
+except Exception:  # pragma: no cover - optional in the lightweight CI job
+    QApplication = None
+
+
+@unittest.skipIf(QApplication is None, "PyQt6 desktop dependencies are not installed")
+class FloatingLauncherQtDispatchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_open_interface_signal_runs_on_the_next_qt_event_loop_turn(self):
+        launcher = FloatingLauncher()
+        calls = []
+        launcher.on_open = lambda: calls.append("opened")
+        try:
+            launcher.open_requested.emit()
+            # The callback must not run synchronously inside QAction dispatch.
+            self.assertEqual(calls, [])
+            loop = QEventLoop()
+            QTimer.singleShot(40, loop.quit)
+            loop.exec()
+            self.assertEqual(calls, ["opened"])
+        finally:
+            launcher._allow_close = True
+            launcher.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 
