@@ -158,6 +158,39 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         init_source = ast.get_source_segment(source, init) or ""
         self.assertIn("WindowStaysOnTopHint", init_source)
 
+    def test_open_interface_dispatch_is_deferred_until_menu_event_unwinds(self):
+        source = (ROOT / "floating_launcher.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        launcher = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "FloatingLauncher"
+        )
+        dispatch = next(
+            node for node in launcher.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_dispatch_open"
+        )
+        dispatch_source = ast.get_source_segment(source, dispatch) or ""
+        self.assertIn("QTimer.singleShot(0, _open_interface)", dispatch_source)
+        self.assertIn("self._open_pending = True", dispatch_source)
+        self.assertIn("except Exception as exc", dispatch_source)
+        self.assertIn("self._open_pending = False", dispatch_source)
+
+    def test_hologram_context_menu_is_non_blocking_and_releases_menu(self):
+        source = (ROOT / "floating_launcher.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        launcher = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "FloatingLauncher"
+        )
+        context_menu = next(
+            node for node in launcher.body
+            if isinstance(node, ast.FunctionDef) and node.name == "contextMenuEvent"
+        )
+        context_source = ast.get_source_segment(source, context_menu) or ""
+        self.assertIn("menu.popup(event.globalPos())", context_source)
+        self.assertIn("menu.aboutToHide.connect(menu.deleteLater)", context_source)
+        self.assertNotIn(".exec(", context_source)
+
     def test_opening_full_interface_hides_hologram_without_quitting_assistant(self):
         source = (ROOT / "ui.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -178,6 +211,42 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         self.assertIn("self._win.activateWindow()", show_source)
         self.assertIn("self.launcher.hide()", show_source)
         self.assertNotIn("self._app.quit()", show_source)
+
+
+# Exercise the real Qt signal/timer handoff when the full desktop
+# dependencies are installed. Lightweight CI jobs without PyQt6 still run the
+# source-level regression checks above and skip this integration class.
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PyQt6.QtCore import QEventLoop, QTimer
+    from PyQt6.QtWidgets import QApplication
+    from floating_launcher import FloatingLauncher
+except Exception:  # pragma: no cover - optional in the lightweight CI job
+    QApplication = None
+
+
+@unittest.skipIf(QApplication is None, "PyQt6 desktop dependencies are not installed")
+class FloatingLauncherQtDispatchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_open_interface_signal_runs_on_the_next_qt_event_loop_turn(self):
+        launcher = FloatingLauncher()
+        calls = []
+        launcher.on_open = lambda: calls.append("opened")
+        try:
+            launcher.open_requested.emit()
+            # The callback must not run synchronously inside QAction dispatch.
+            self.assertEqual(calls, [])
+            loop = QEventLoop()
+            QTimer.singleShot(40, loop.quit)
+            loop.exec()
+            self.assertEqual(calls, ["opened"])
+        finally:
+            launcher._allow_close = True
+            launcher.close()
 
 
 if __name__ == "__main__":

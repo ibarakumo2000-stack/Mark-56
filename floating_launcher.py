@@ -144,9 +144,38 @@ class FloatingLauncher(QWidget):
             callback()
 
     def _dispatch_open(self):
+        """Open the command centre after the launcher menu has finished closing.
+
+        QAction callbacks can run inside Qt's nested menu event loop. Deferring
+        the handoff avoids showing the main window while a blocking menu is
+        still active, which can leave the interface hidden behind the launcher
+        on some desktop window managers.
+        """
         callback = getattr(self, "on_open", None)
-        if callable(callback):
-            callback()
+        if not callable(callback):
+            self.setToolTip(
+                "JARVIS interface is unavailable. Restart JARVIS and try again."
+            )
+            return
+        if getattr(self, "_open_pending", False):
+            return
+        self._open_pending = True
+
+        def _open_interface():
+            try:
+                callback()
+            except Exception as exc:
+                message = (
+                    "Could not open the JARVIS interface. "
+                    "Check the application log and try again."
+                )
+                self.setToolTip(message)
+                print(f"[JARVIS] Interface restore failed: {type(exc).__name__}: {exc}")
+            finally:
+                self._open_pending = False
+
+        # Run on the next Qt event-loop turn, after the action/menu event unwinds.
+        QTimer.singleShot(0, _open_interface)
 
     def _dispatch_quit(self):
         callback = getattr(self, "on_quit", None)
@@ -309,7 +338,12 @@ class FloatingLauncher(QWidget):
         return menu
 
     def contextMenuEvent(self, event):
-        self._build_context_menu().exec(event.globalPos())
+        # A blocking exec() keeps the launcher inside a nested event loop while
+        # the Open action tries to raise the main window. Use a popup instead so
+        # the handoff can complete on the normal application event loop.
+        menu = self._build_context_menu()
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(event.globalPos())
         event.accept()
 
     def paintEvent(self, _event):
