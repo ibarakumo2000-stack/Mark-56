@@ -158,6 +158,39 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         init_source = ast.get_source_segment(source, init) or ""
         self.assertIn("WindowStaysOnTopHint", init_source)
 
+    def test_open_interface_dispatch_is_deferred_until_menu_event_unwinds(self):
+        source = (ROOT / "floating_launcher.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        launcher = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "FloatingLauncher"
+        )
+        dispatch = next(
+            node for node in launcher.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_dispatch_open"
+        )
+        dispatch_source = ast.get_source_segment(source, dispatch) or ""
+        self.assertIn("QTimer.singleShot(0, _open_interface)", dispatch_source)
+        self.assertIn("self._open_pending = True", dispatch_source)
+        self.assertIn("except Exception as exc", dispatch_source)
+        self.assertIn("self._open_pending = False", dispatch_source)
+
+    def test_hologram_context_menu_is_non_blocking_and_releases_menu(self):
+        source = (ROOT / "floating_launcher.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        launcher = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "FloatingLauncher"
+        )
+        context_menu = next(
+            node for node in launcher.body
+            if isinstance(node, ast.FunctionDef) and node.name == "contextMenuEvent"
+        )
+        context_source = ast.get_source_segment(source, context_menu) or ""
+        self.assertIn("menu.popup(event.globalPos())", context_source)
+        self.assertIn("menu.aboutToHide.connect(menu.deleteLater)", context_source)
+        self.assertNotIn(".exec(", context_source)
+
     def test_opening_full_interface_hides_hologram_without_quitting_assistant(self):
         source = (ROOT / "ui.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
