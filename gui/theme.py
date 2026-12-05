@@ -81,7 +81,7 @@ except Exception:  # pragma: no cover — classic core remains available
 def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
-    return Path(__file__).resolve().parent
+    return Path(__file__).resolve().parent.parent
 
 BASE_DIR   = _base_dir()
 CONFIG_DIR = BASE_DIR / "config"
@@ -247,6 +247,13 @@ def retheme_all_widgets(old: dict[str, str], new: dict[str, str]) -> None:
             w.update()
         except Exception:
             pass
+
+    # Refresh the application-level design tokens as well as per-widget styles.
+    try:
+        from gui.style import apply_application_style
+        apply_application_style(app)
+    except Exception:
+        pass
 
 
 def qcol(h: str, a: int = 255) -> QColor:
