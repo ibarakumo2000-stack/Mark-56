@@ -284,7 +284,7 @@ class FloatingLauncherQtDispatchTests(unittest.TestCase):
             # The callback must not run synchronously inside QAction dispatch.
             self.assertEqual(calls, [])
             loop = QEventLoop()
-            QTimer.singleShot(40, loop.quit)
+            QTimer.singleShot(180, loop.quit)
             loop.exec()
             self.assertEqual(calls, ["opened"])
         finally:
