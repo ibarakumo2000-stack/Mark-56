@@ -848,6 +848,7 @@ class AudioDeviceOverlay(_HudOverlay):
     picked = pyqtSignal()
     _level_seen = pyqtSignal(int)
     _test_result = pyqtSignal(str, bool)
+    _volume_loaded = pyqtSignal(int, object)
     _OW = 480
 
     def __init__(self, parent=None):
@@ -865,6 +866,7 @@ class AudioDeviceOverlay(_HudOverlay):
         """)
         self.setFixedWidth(self._OW)
         self._active_test = None
+        self._volume_request_id = 0
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 14, 18, 14)
@@ -959,61 +961,53 @@ class AudioDeviceOverlay(_HudOverlay):
         # recording and tone playback happen on worker threads.
         self._level_seen.connect(self._on_level)
         self._test_result.connect(self._on_test_result)
+        self._volume_loaded.connect(self._on_volume_loaded)
 
-        self._volume_slider = None
-        self._volume_label = None
-        try:
-            from core.audio_devices import get_output_volume
-            current_volume = get_output_volume(self._out_box.currentData() or "")
-        except Exception:
-            current_volume = None
+        volume_title = QLabel("OUTPUT VOLUME")
+        volume_title.setFont(QFont(_mono(), 7, QFont.Weight.Bold))
+        volume_title.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addSpacing(3)
+        lay.addWidget(volume_title)
 
-        volume_note = QLabel("")
-        volume_note.setWordWrap(True)
-        volume_note.setFont(QFont(_mono(), 6))
-        volume_note.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
-        if current_volume is not None:
-            volume_title = QLabel("OUTPUT VOLUME")
-            volume_title.setFont(QFont(_mono(), 7, QFont.Weight.Bold))
-            volume_title.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
-            lay.addSpacing(3)
-            lay.addWidget(volume_title)
-            volume_row = QHBoxLayout()
-            self._volume_slider = QSlider(Qt.Orientation.Horizontal)
-            self._volume_slider.setRange(0, 100)
-            self._volume_slider.setValue(max(0, min(100, int(current_volume))))
-            self._volume_slider.setFixedHeight(22)
-            self._volume_slider.setToolTip(
-                "Adjust the selected Windows output or the system output level"
-            )
-            self._volume_slider.setStyleSheet(
-                f"QSlider::groove:horizontal {{ background: #000d12; height: 4px; "
-                f"border: 1px solid {C.BORDER}; border-radius: 2px; }}"
-                f"QSlider::sub-page:horizontal {{ background: {C.PRI_DIM}; border-radius: 2px; }}"
-                f"QSlider::handle:horizontal {{ background: {C.PRI}; width: 10px; "
-                f"margin: -5px 0; border-radius: 5px; }}"
-            )
-            self._volume_label = QLabel(f"{int(current_volume)}%")
-            self._volume_label.setFixedWidth(38)
-            self._volume_label.setFont(QFont(_mono(), 8))
-            self._volume_label.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
-            volume_row.addWidget(self._volume_slider, 1)
-            volume_row.addWidget(self._volume_label)
-            lay.addLayout(volume_row)
-            self._volume_slider.valueChanged.connect(
-                lambda value: self._volume_label.setText(f"{value}%")
-            )
-            self._volume_slider.sliderReleased.connect(self._apply_volume)
-            self._out_box.currentIndexChanged.connect(
-                lambda _index: self._volume_follows_device()
-            )
-            volume_note.setText(
-                "Windows: selected-device volume when supported. Linux/macOS: "
-                "system output volume."
-            )
-        else:
-            volume_note.setText("Output volume control is unavailable on this system.")
-        lay.addWidget(volume_note)
+        volume_row = QHBoxLayout()
+        self._volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self._volume_slider.setRange(0, 100)
+        self._volume_slider.setValue(50)
+        self._volume_slider.setEnabled(False)
+        self._volume_slider.setFixedHeight(22)
+        self._volume_slider.setToolTip(
+            "Adjust the selected Windows output or the system output level"
+        )
+        self._volume_slider.setStyleSheet(
+            f"QSlider::groove:horizontal {{ background: #000d12; height: 4px; "
+            f"border: 1px solid {C.BORDER}; border-radius: 2px; }}"
+            f"QSlider::sub-page:horizontal {{ background: {C.PRI_DIM}; border-radius: 2px; }}"
+            f"QSlider::handle:horizontal {{ background: {C.PRI}; width: 10px; "
+            f"margin: -5px 0; border-radius: 5px; }}"
+        )
+        self._volume_label = QLabel("—")
+        self._volume_label.setFixedWidth(38)
+        self._volume_label.setFont(QFont(_mono(), 8))
+        self._volume_label.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
+        volume_row.addWidget(self._volume_slider, 1)
+        volume_row.addWidget(self._volume_label)
+        lay.addLayout(volume_row)
+        self._volume_slider.valueChanged.connect(
+            lambda value: self._volume_label.setText(f"{value}%")
+        )
+        self._volume_slider.sliderReleased.connect(self._apply_volume)
+        self._out_box.currentIndexChanged.connect(
+            lambda _index: self._volume_follows_device()
+        )
+
+        self._volume_note = QLabel("Reading current output volume…")
+        self._volume_note.setWordWrap(True)
+        self._volume_note.setFont(QFont(_mono(), 6))
+        self._volume_note.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addWidget(self._volume_note)
+        # Device volume queries can involve OS audio APIs. Do them off the UI
+        # thread so opening this overlay remains responsive on slower laptops.
+        self._volume_follows_device()
 
         note = QLabel(
             "Apply saves the device choices and reconnects the voice session. "
@@ -1124,18 +1118,45 @@ class AudioDeviceOverlay(_HudOverlay):
     def _volume_follows_device(self):
         if self._volume_slider is None:
             return
-        try:
-            from core.audio_devices import get_output_volume
-            value = get_output_volume(self._out_box.currentData() or "")
-        except Exception:
-            value = None
-        if value is None:
+        import threading
+
+        self._volume_request_id += 1
+        request_id = self._volume_request_id
+        device = self._out_box.currentData() or ""
+
+        def worker():
+            try:
+                from core.audio_devices import get_output_volume
+                value = get_output_volume(device)
+            except Exception:
+                value = None
+            self._volume_loaded.emit(request_id, value)
+
+        threading.Thread(
+            target=worker, daemon=True, name="mark56-audio-volume-read"
+        ).start()
+
+    def _on_volume_loaded(self, request_id: int, value):
+        if request_id != self._volume_request_id or self._volume_slider is None:
             return
+        if value is None:
+            self._volume_slider.setEnabled(False)
+            self._volume_label.setText("—")
+            self._volume_note.setText(
+                "Output volume is unavailable. Check the system audio controls."
+            )
+            return
+
+        value = max(0, min(100, int(value)))
         self._volume_slider.blockSignals(True)
-        self._volume_slider.setValue(max(0, min(100, int(value))))
+        self._volume_slider.setValue(value)
         self._volume_slider.blockSignals(False)
-        if self._volume_label is not None:
-            self._volume_label.setText(f"{int(value)}%")
+        self._volume_slider.setEnabled(True)
+        self._volume_label.setText(f"{value}%")
+        self._volume_note.setText(
+            "Windows: selected-device volume when supported. "
+            "Linux/macOS: system output volume."
+        )
 
     def _apply(self):
         from memory.config_manager import (
