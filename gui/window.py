@@ -947,6 +947,20 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         cw = self.centralWidget()
+        # Responsive three-column sizing: preserve readable side rails while
+        # giving the live HUD the space left by the actual window width.
+        if hasattr(self, "_left_panel") and hasattr(self, "_right_panel"):
+            width = max(1, self.width())
+            left_width = max(158, min(218, int(width * 0.19)))
+            right_width = max(248, min(340, int(width * 0.28)))
+            if self._left_panel.width() != left_width:
+                self._left_panel.setFixedWidth(left_width)
+            if self._right_panel.width() != right_width:
+                self._right_panel.setFixedWidth(right_width)
+            if hasattr(self, "_quick_drawer") and self._quick_drawer.isVisible():
+                self._position_quick_drawer()
+            if hasattr(self, "_ctrl_drawer") and self._ctrl_drawer.isVisible():
+                self._position_ctrl_drawer()
         if self._overlay and self._overlay.isVisible():
             ow, oh = 460, 390
             self._overlay.setGeometry(
@@ -1849,16 +1863,16 @@ class MainWindow(QMainWindow):
         _BTN_STYLE_PRI = f"""
             QPushButton {{
                 background: #00091a; color: {C.PRI};
-                border: 1px solid {C.PRI_DIM}; border-radius: 3px;
-                text-align: left; padding: 0 10px;
+                border: 1px solid {C.PRI_DIM}; border-radius: 9px;
+                text-align: left; padding: 0 13px; font-weight: 600;
             }}
             QPushButton:hover {{ background: {C.PRI_GHO}; border-color: {C.PRI}; }}
         """
         _BTN_STYLE_DIM = f"""
             QPushButton {{
-                background: transparent; color: {C.TEXT_MED};
-                border: 1px solid {C.BORDER}; border-radius: 3px;
-                text-align: left; padding: 0 10px;
+                background: rgba(4, 19, 29, 0.92); color: {C.TEXT_MED};
+                border: 1px solid {C.BORDER}; border-radius: 9px;
+                text-align: left; padding: 0 13px; font-weight: 600;
             }}
             QPushButton:hover {{ color: {C.PRI}; border-color: {C.BORDER_B}; }}
         """
@@ -1867,10 +1881,10 @@ class MainWindow(QMainWindow):
         w.setObjectName("QuickDrawer")
         w.setStyleSheet(f"""
             QWidget#QuickDrawer {{
-                background: {C.DARK};
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {C.PANEL2}, stop:1 {C.DARK});
                 border: 1px solid {C.BORDER_B};
                 border-top: none;
-                border-radius: 0 0 6px 6px;
+                border-radius: 0 0 12px 12px;
             }}
         """)
         w.hide()
@@ -1897,8 +1911,8 @@ class MainWindow(QMainWindow):
 
         def _action(text, slot, primary=False, tooltip=""):
             button = QPushButton(text)
-            button.setFixedHeight(30)
-            button.setFont(QFont(_mono(), 8 if primary else 7, QFont.Weight.Bold if primary else QFont.Weight.Medium))
+            button.setFixedHeight(38)
+            button.setFont(_sans_font(8.4, True, 0.2))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setStyleSheet(_BTN_STYLE_PRI if primary else _BTN_STYLE_DIM)
             if tooltip:
@@ -1955,9 +1969,9 @@ class MainWindow(QMainWindow):
         hdr.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent; padding: 3px 2px 6px;")
         lay.addWidget(hdr)
 
-        def _row(button, style=None, height=29):
+        def _row(button, style=None, height=35):
             button.setFixedHeight(height)
-            button.setFont(QFont(_mono(), 7, QFont.Weight.Bold))
+            button.setFont(_sans_font(8.0, True, 0.2))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setStyleSheet(style or self._BTN_DIM)
             lay.addWidget(button)
@@ -2053,10 +2067,16 @@ class MainWindow(QMainWindow):
             self._ctrl_btn.setChecked(False)
 
     def _place_drawer(self, drawer, left: int):
-        _W = 220
+        cw = self.centralWidget()
+        if cw is None:
+            return
+        _W = max(252, min(340, int(cw.width() * 0.29)))
+        left = max(12, min(int(left), max(12, cw.width() - _W - 12)))
         drawer.setFixedWidth(_W)
         drawer.adjustSize()
-        drawer.setGeometry(left, 54, _W, drawer.sizeHint().height())
+        available_h = max(180, cw.height() - 66)
+        drawer_h = min(max(180, drawer.sizeHint().height()), 620, available_h)
+        drawer.setGeometry(left, 54, _W, drawer_h)
 
     def _position_quick_drawer(self):
         if hasattr(self, "_quick_drawer"):
