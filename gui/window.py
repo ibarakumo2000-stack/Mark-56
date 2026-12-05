@@ -427,7 +427,16 @@ class MainWindow(QMainWindow):
         if start:
             self._hud_cam_stack.setCurrentIndex(1)
         else:
-            self._hud_cam_stack.setCurrentIndex(0)
+            # The camera may have been stopped because another HUD surface
+            # (image/video) was requested while its worker was shutting down.
+            # Restore that surface instead of unconditionally uncovering the
+            # avatar underneath it.
+            if getattr(self, "_image_on", False):
+                self._hud_cam_stack.setCurrentIndex(3)
+            elif getattr(self, "_video_on", False):
+                self._hud_cam_stack.setCurrentIndex(2)
+            else:
+                self._hud_cam_stack.setCurrentIndex(0)
             self._cam_live_lbl.clear()
 
     def _on_cam_frame(self, data: bytes) -> None:
