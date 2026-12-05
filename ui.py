@@ -25,6 +25,11 @@ class JarvisUI:
     def __init__(self, face_path: str, size=None):
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
+        try:
+            from gui.style import apply_application_style
+            apply_application_style(self._app)
+        except Exception as _style_error:
+            print(f"[UI] Premium application styling unavailable: {_style_error}")
         self._app.setQuitOnLastWindowClosed(False)
         self._win = MainWindow(face_path)
         icon_path = CONFIG_DIR / "jarvis.ico"
