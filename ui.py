@@ -253,6 +253,13 @@ class JarvisUI:
         """Thread-safe: display content in the panel below the HUD."""
         self._win._content_sig.emit(title[:48], text[:4000])
 
+    def show_code_job(self, job: dict) -> None:
+        """Thread-safe: show a coding-agent progress snapshot below the HUD."""
+        try:
+            self._win._codejob_sig.emit(dict(job or {}))
+        except Exception:
+            pass
+
     def show_quiz(self, topic: str, questions, grade=None) -> None:
         """Thread-safe: put an interactive quiz on the board.
 
@@ -305,6 +312,10 @@ class JarvisUI:
         """
         self._win._video_open_sig.emit(str(source or ""), str(title or ""),
                                        bool(muted), str(audio_source or ""))
+
+    def show_image(self, path: str, title: str = "") -> None:
+        """Thread-safe: display a local still image on the central HUD surface."""
+        self._win._image_open_sig.emit(str(path or ""), str(title or ""))
 
     def stop_video(self) -> None:
         """Thread-safe: close the video and give the HUD back to the avatar."""
