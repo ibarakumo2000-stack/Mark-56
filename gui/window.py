@@ -271,6 +271,7 @@ class MainWindow(QMainWindow):
         image_layout.setSpacing(4)
         image_header = QHBoxLayout()
         self._image_title_lbl = QLabel("◧  IMAGE")
+        self._image_title_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self._image_title_lbl.setFont(QFont(_mono(), 9, QFont.Weight.Bold))
         self._image_title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         image_header.addWidget(self._image_title_lbl)
