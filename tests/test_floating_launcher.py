@@ -172,7 +172,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name == "_dispatch_open"
         )
         dispatch_source = ast.get_source_segment(source, dispatch) or ""
-        self.assertIn("QTimer.singleShot(0, _open_interface)", dispatch_source)
+        self.assertIn("QTimer.singleShot(60, _open_interface)", dispatch_source)
         self.assertIn("self._open_pending = True", dispatch_source)
         self.assertIn("except Exception as exc", dispatch_source)
         self.assertIn("self._open_pending = False", dispatch_source)
@@ -205,7 +205,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         self.assertIn('QPushButton("◈  HOLOGRAM")', window_source)
         self.assertIn('setObjectName("returnToHologramButton")', window_source)
         self.assertIn("self._hologram_btn.clicked.connect(self._return_to_hologram)", window_source)
-        self.assertIn("self._surface_controller", window_source)
+        self.assertIn('getattr(self, "_surface_controller", None)', window_source)
         self.assertIn("self._verify_interface(generation)", controller_source)
         self.assertIn("self.launcher.show_launcher()", controller_source)
         self.assertIn("self.window.hide()", controller_source)
