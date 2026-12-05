@@ -419,3 +419,174 @@ def resolve(name: str, kind: str):
     except Exception as e:
         print(f"[Audio] resolve({kind}) failed: {e} — using system default")
         return None
+
+# ── Human-verifiable microphone and speaker diagnostics ──────────────────────
+# Device enumeration proves that an endpoint can be opened; it cannot prove
+# that a person is actually being heard. These functions provide the manual
+# check used by the Audio Devices panel.
+
+_SILENT_PEAK = 100
+_QUIET_PEAK = 1500
+
+
+def measure_input(name: str, seconds: float = 3.0, on_level=None) -> dict:
+    """Record from the selected microphone and report the signal that arrived.
+
+    Returns a result rather than raising so missing permissions, a muted
+    microphone, or an unplugged device can be shown directly in the UI.
+    on_level receives a 0.0–1.0 peak value from the audio callback.
+    """
+    idx = resolve(name, "input")
+    peak_seen = [0]
+    try:
+        import numpy as np
+        import sounddevice as sd
+
+        rate = _RATES.get("input", 16000)
+
+        def _callback(indata, _frames, _time_info, _status):
+            samples = np.frombuffer(indata, dtype="int16")
+            block = int(np.max(np.abs(samples))) if samples.size else 0
+            peak_seen[0] = max(peak_seen[0], block)
+            if on_level is not None:
+                try:
+                    on_level(min(1.0, block / 12000.0))
+                except Exception:
+                    pass
+
+        stream = sd.RawInputStream(
+            samplerate=rate, channels=1, dtype="int16",
+            blocksize=max(256, int(rate / 20)), device=idx,
+            callback=_callback,
+        )
+        with stream:
+            time.sleep(max(0.5, min(10.0, float(seconds))))
+        peak = peak_seen[0]
+    except Exception as exc:
+        return {
+            "ok": False, "peak": 0, "level": 0.0,
+            "verdict": f"This microphone could not be opened: {exc}",
+        }
+
+    if peak < _SILENT_PEAK:
+        verdict = (
+            "Nothing arrived. Check the microphone mute, input level, "
+            "privacy permission, or selected device."
+        )
+    elif peak < _QUIET_PEAK:
+        verdict = (
+            "The signal is very quiet. Speech recognition may struggle; "
+            "raise the microphone input level."
+        )
+    else:
+        verdict = "Working. Your voice is coming through clearly."
+
+    return {
+        "ok": peak >= _QUIET_PEAK,
+        "peak": peak,
+        "level": min(1.0, peak / 12000.0),
+        "verdict": verdict,
+    }
+
+
+def play_tone(name: str, seconds: float = 0.6) -> dict:
+    """Play a quiet test tone through the chosen output.
+
+    Software can confirm that the stream played, but only the user can confirm
+    that the speaker is physically audible.
+    """
+    idx = resolve(name, "output")
+    try:
+        import numpy as np
+        import sounddevice as sd
+
+        duration = max(0.2, min(2.0, float(seconds)))
+        rate = _RATES.get("output", 24000)
+        samples = np.arange(int(rate * duration), dtype=np.float64) / rate
+        tone = (np.sin(2.0 * np.pi * 660.0 * samples) * 6000).astype(np.int16)
+        sd.play(tone, samplerate=rate, device=idx)
+        sd.wait()
+    except Exception as exc:
+        return {"ok": False, "verdict": f"This output could not be played: {exc}"}
+    return {"ok": True, "verdict": "Tone played. Did you hear it?"}
+
+
+def _named_windows_output(name: str):
+    """Return the active Windows endpoint matching a sounddevice device name."""
+    if not name:
+        return None
+    try:
+        import platform
+        if platform.system() != "Windows":
+            return None
+        from pycaw.pycaw import AudioUtilities
+        from core.appidentity import fold
+
+        wanted = fold(name)
+        if not wanted:
+            return None
+        exact = None
+        partial = None
+        for device in AudioUtilities.GetAllDevices():
+            try:
+                if str(getattr(device, "state", "")) != "AudioDeviceState.Active":
+                    continue
+                endpoint = device.EndpointVolume
+                friendly = fold(getattr(device, "FriendlyName", "") or "")
+            except Exception:
+                continue
+            if not friendly or endpoint is None:
+                continue
+            if friendly == wanted:
+                exact = endpoint
+                break
+            if partial is None and (
+                friendly.startswith(wanted[:24]) or wanted.startswith(friendly[:24])
+            ):
+                partial = endpoint
+        return exact or partial
+    except Exception as exc:
+        print(f"[Audio] named output volume unavailable: {exc}")
+        return None
+
+
+def get_output_volume(name: str = None) -> int | None:
+    """Read output volume 0–100, using the named Windows endpoint when possible.
+
+    Linux and macOS expose the master output through the system controls used by
+    the rest of Mark 56; on those platforms this is system-wide volume.
+    """
+    endpoint = _named_windows_output(name or "")
+    if endpoint is not None:
+        try:
+            return max(0, min(100, round(
+                endpoint.GetMasterVolumeLevelScalar() * 100
+            )))
+        except Exception as exc:
+            print(f"[Audio] could not read selected output volume: {exc}")
+    try:
+        from actions.computer_settings import volume_get
+        return volume_get()
+    except Exception as exc:
+        print(f"[Audio] could not read output volume: {exc}")
+        return None
+
+
+def set_output_volume(percent: int, name: str = None) -> bool:
+    """Set output volume 0–100; target the named Windows device when available."""
+    value = max(0, min(100, int(percent)))
+    endpoint = _named_windows_output(name or "")
+    if endpoint is not None:
+        try:
+            endpoint.SetMasterVolumeLevelScalar(value / 100.0, None)
+            return True
+        except Exception as exc:
+            print(f"[Audio] could not set selected output volume: {exc}")
+    try:
+        from actions.computer_settings import volume_get, volume_set
+        volume_set(value)
+        current = volume_get()
+        return current is None or abs(int(current) - value) <= 3
+    except Exception as exc:
+        print(f"[Audio] could not set output volume: {exc}")
+        return False
