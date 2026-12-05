@@ -267,7 +267,21 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
 
         save_path = _resolve_output_path(output_path, prompt)
         image.save(save_path)
-        _open_file(save_path)
+
+        # Prefer the JARVIS media surface when the desktop UI is available.
+        # A normal image viewer remains the fallback for headless/plugin-only
+        # use, so image creation still works without the full interface.
+        shown_in_jarvis = False
+        if player is not None:
+            try:
+                show_image = getattr(player, "show_image", None)
+                if callable(show_image):
+                    show_image(str(save_path), prompt[:48])
+                    shown_in_jarvis = True
+            except Exception as display_error:
+                print(f"[ImageStudio] HUD preview unavailable: {display_error}")
+        if not shown_in_jarvis:
+            _open_file(save_path)
 
         verb = "Created" if mode == "generate" else "Edited"
         result_text = f"{verb} the image and saved it to {save_path}.{background_note}"

@@ -843,15 +843,13 @@ class ConfirmBanner(_HudOverlay):
 
 
 class AudioDeviceOverlay(_HudOverlay):
-    """Choose which microphone JARVIS listens to and which speakers it uses.
+    """Select and verify the microphone and speakers used by JARVIS."""
 
-    Both audio streams used to open with no `device=` at all, so they always
-    took the OS default — which on Windows moves by itself the moment a headset
-    is plugged in. 'JARVIS can't hear me' is usually 'JARVIS is listening to the
-    webcam'."""
-
-    picked = pyqtSignal()      # emitted after Apply, when something changed
-    _OW = 460
+    picked = pyqtSignal()
+    _level_seen = pyqtSignal(int)
+    _test_result = pyqtSignal(str, bool)
+    _volume_loaded = pyqtSignal(int, object)
+    _OW = 480
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -863,110 +861,317 @@ class AudioDeviceOverlay(_HudOverlay):
             AudioDeviceOverlay {{
                 background: rgba(0, 6, 10, 245);
                 border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
+                border-radius: 8px;
             }}
         """)
         self.setFixedWidth(self._OW)
+        self._active_test = None
+        self._volume_request_id = 0
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 16, 20, 16)
-        lay.setSpacing(6)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(5)
 
         hdr = QLabel("🎧  AUDIO DEVICES")
-        hdr.setFont(QFont(_mono(), 12, QFont.Weight.Bold))
+        hdr.setFont(QFont(_mono(), 11, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         lay.addWidget(hdr)
 
-        sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet(f"color: {C.BORDER};")
         lay.addWidget(sep)
 
-        _combo_css = (
+        combo_css = (
             f"QComboBox {{ background: #000d12; color: {C.TEXT}; "
-            f"border: 1px solid {C.BORDER}; border-radius: 3px; padding: 4px 8px; }}"
+            f"border: 1px solid {C.BORDER}; border-radius: 4px; padding: 4px 7px; }}"
             f"QComboBox:hover {{ border-color: {C.BORDER_B}; }}"
             f"QComboBox QAbstractItemView {{ background: #000d12; color: {C.TEXT}; "
             f"selection-background-color: {C.PRI_GHO}; border: 1px solid {C.BORDER}; }}"
         )
+        test_css = (
+            f"QPushButton {{ color: {C.PRI}; background: transparent; "
+            f"border: 1px solid {C.PRI_DIM}; border-radius: 5px; }}"
+            f"QPushButton:hover {{ background: {C.PRI_GHO}; border-color: {C.PRI}; }}"
+            f"QPushButton:disabled {{ color: {C.TEXT_DIM}; border-color: {C.BORDER}; }}"
+        )
 
-        def _row(label: str, kind: str, current: str) -> QComboBox:
+        def _row(label: str, kind: str, current: str):
             cap = QLabel(label)
-            cap.setFont(QFont(_mono(), 8))
+            cap.setFont(QFont(_mono(), 7, QFont.Weight.Bold))
             cap.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
             lay.addWidget(cap)
 
             box = QComboBox()
-            box.setFont(QFont(_mono(), 9))
+            box.setFont(QFont(_mono(), 8))
             box.setFixedHeight(30)
-            box.setStyleSheet(_combo_css)
-            # The list is served from a cache warmed on a background thread at
-            # startup, so opening this panel never blocks the Qt thread on the
-            # host audio API.
+            box.setStyleSheet(combo_css)
             box.addItem(DEFAULT_LABEL, "")
             for name in list_devices(kind):
                 box.addItem(name, name)
             idx = box.findData(current) if current else 0
             box.setCurrentIndex(idx if idx >= 0 else 0)
             if current and idx < 0:
-                # Saved device is not plugged in right now. Show it rather than
-                # silently resetting the user's choice to default.
                 box.addItem(f"{current}  (not connected)", current)
                 box.setCurrentIndex(box.count() - 1)
-            lay.addWidget(box)
+
+            test = QPushButton("TEST")
+            test.setFixedSize(58, 30)
+            test.setFont(QFont(_mono(), 7, QFont.Weight.Bold))
+            test.setCursor(Qt.CursorShape.PointingHandCursor)
+            test.setStyleSheet(test_css)
+            row = QHBoxLayout()
+            row.setSpacing(7)
+            row.addWidget(box, 1)
+            row.addWidget(test)
+            lay.addLayout(row)
+
+            meter = QProgressBar()
+            meter.setRange(0, 100)
+            meter.setValue(0)
+            meter.setTextVisible(False)
+            meter.setFixedHeight(6)
+            meter.setStyleSheet(
+                f"QProgressBar {{ background: #000d12; border: 1px solid {C.BORDER}; "
+                f"border-radius: 3px; }}"
+                f"QProgressBar::chunk {{ background: {C.PRI}; border-radius: 2px; }}"
+            )
+            meter.hide()
+            lay.addWidget(meter)
+
+            result = QLabel("")
+            result.setWordWrap(True)
+            result.setFont(QFont(_mono(), 7))
+            result.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+            lay.addWidget(result)
+            test.clicked.connect(
+                lambda _checked=False, k=kind, b=box, btn=test, r=result, m=meter:
+                    self._run_test(k, b, btn, r, m)
+            )
             return box
 
-        self._in_box  = _row("MICROPHONE — what JARVIS hears you with",
-                             "input", get_input_device())
-        lay.addSpacing(4)
-        self._out_box = _row("SPEAKERS — what JARVIS talks through",
-                             "output", get_output_device())
+        self._in_box = _row(
+            "MICROPHONE — WHAT JARVIS HEARS YOU WITH", "input", get_input_device()
+        )
+        self._out_box = _row(
+            "SPEAKERS — WHAT JARVIS TALKS THROUGH", "output", get_output_device()
+        )
 
-        note = QLabel("Applying reconnects the session. Your conversation is kept.")
+        # The level meter and result are updated through Qt signals because the
+        # recording and tone playback happen on worker threads.
+        self._level_seen.connect(self._on_level)
+        self._test_result.connect(self._on_test_result)
+        self._volume_loaded.connect(self._on_volume_loaded)
+
+        volume_title = QLabel("OUTPUT VOLUME")
+        volume_title.setFont(QFont(_mono(), 7, QFont.Weight.Bold))
+        volume_title.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addSpacing(3)
+        lay.addWidget(volume_title)
+
+        volume_row = QHBoxLayout()
+        self._volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self._volume_slider.setRange(0, 100)
+        self._volume_slider.setValue(50)
+        self._volume_slider.setEnabled(False)
+        self._volume_slider.setFixedHeight(22)
+        self._volume_slider.setToolTip(
+            "Adjust the selected Windows output or the system output level"
+        )
+        self._volume_slider.setStyleSheet(
+            f"QSlider::groove:horizontal {{ background: #000d12; height: 4px; "
+            f"border: 1px solid {C.BORDER}; border-radius: 2px; }}"
+            f"QSlider::sub-page:horizontal {{ background: {C.PRI_DIM}; border-radius: 2px; }}"
+            f"QSlider::handle:horizontal {{ background: {C.PRI}; width: 10px; "
+            f"margin: -5px 0; border-radius: 5px; }}"
+        )
+        self._volume_label = QLabel("—")
+        self._volume_label.setFixedWidth(38)
+        self._volume_label.setFont(QFont(_mono(), 8))
+        self._volume_label.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
+        volume_row.addWidget(self._volume_slider, 1)
+        volume_row.addWidget(self._volume_label)
+        lay.addLayout(volume_row)
+        self._volume_slider.valueChanged.connect(
+            lambda value: self._volume_label.setText(f"{value}%")
+        )
+        self._volume_slider.sliderReleased.connect(self._apply_volume)
+        self._out_box.currentIndexChanged.connect(
+            lambda _index: self._volume_follows_device()
+        )
+
+        self._volume_note = QLabel("Reading current output volume…")
+        self._volume_note.setWordWrap(True)
+        self._volume_note.setFont(QFont(_mono(), 6))
+        self._volume_note.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addWidget(self._volume_note)
+        # Device volume queries can involve OS audio APIs. Do them off the UI
+        # thread so opening this overlay remains responsive on slower laptops.
+        self._volume_follows_device()
+
+        note = QLabel(
+            "Apply saves the device choices and reconnects the voice session. "
+            "The microphone test asks you to speak; the speaker test plays a quiet tone."
+        )
         note.setWordWrap(True)
         note.setFont(QFont(_mono(), 7))
         note.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
-        lay.addSpacing(6)
+        lay.addSpacing(3)
         lay.addWidget(note)
 
-        row = QHBoxLayout(); row.setSpacing(8)
+        buttons = QHBoxLayout()
         ok = QPushButton("▸  APPLY")
         ok.setFixedHeight(32)
-        ok.setFont(QFont(_mono(), 9, QFont.Weight.Bold))
+        ok.setFont(QFont(_mono(), 8, QFont.Weight.Bold))
         ok.setCursor(Qt.CursorShape.PointingHandCursor)
-        ok.setStyleSheet(f"""
-            QPushButton {{ background: transparent; color: {C.PRI};
-                border: 1px solid {C.PRI_DIM}; border-radius: 3px; }}
-            QPushButton:hover {{ background: {C.PRI_GHO}; border-color: {C.PRI}; }}
-        """)
+        ok.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {C.PRI}; "
+            f"border: 1px solid {C.PRI_DIM}; border-radius: 4px; }}"
+            f"QPushButton:hover {{ background: {C.PRI_GHO}; border-color: {C.PRI}; }}"
+        )
         ok.clicked.connect(self._apply)
-        row.addWidget(ok)
+        buttons.addWidget(ok)
 
         cancel = QPushButton("CLOSE")
         cancel.setFixedHeight(32)
-        cancel.setFont(QFont(_mono(), 9))
+        cancel.setFont(QFont(_mono(), 8))
         cancel.setCursor(Qt.CursorShape.PointingHandCursor)
-        cancel.setStyleSheet(f"""
-            QPushButton {{ background: transparent; color: {C.TEXT_MED};
-                border: 1px solid {C.BORDER}; border-radius: 3px; }}
-            QPushButton:hover {{ color: {C.TEXT}; border-color: {C.BORDER_B}; }}
-        """)
+        cancel.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {C.TEXT_MED}; "
+            f"border: 1px solid {C.BORDER}; border-radius: 4px; }}"
+            f"QPushButton:hover {{ color: {C.TEXT}; border-color: {C.BORDER_B}; }}"
+        )
         cancel.clicked.connect(self.hide)
-        row.addWidget(cancel)
-        lay.addLayout(row)
+        buttons.addWidget(cancel)
+        lay.addLayout(buttons)
+
+    def _run_test(self, kind, box, button, result_label, meter):
+        """Run microphone capture / speaker playback away from the Qt thread."""
+        import threading
+
+        if self._active_test is not None:
+            return
+        self._active_test = (button, result_label, meter)
+        button.setEnabled(False)
+        result_label.setText("Speak now…" if kind == "input" else "Playing a quiet tone…")
+        meter.setValue(0)
+        meter.setVisible(kind == "input")
+
+        device_name = box.currentData() or ""
+
+        def worker():
+            try:
+                from core import audio_devices
+                if kind == "input":
+                    result = audio_devices.measure_input(
+                        device_name,
+                        on_level=lambda level: self._level_seen.emit(
+                            max(0, min(100, int(float(level) * 100)))
+                        ),
+                    )
+                    message = f"Peak {result.get('peak', 0)} — {result.get('verdict', '')}"
+                else:
+                    result = audio_devices.play_tone(device_name)
+                    message = result.get("verdict", "Speaker test finished.")
+                self._test_result.emit(str(message), bool(result.get("ok", False)))
+            except Exception as exc:
+                self._test_result.emit(f"Audio test failed: {exc}", False)
+
+        threading.Thread(
+            target=worker, daemon=True, name=f"mark56-audio-test-{kind}"
+        ).start()
+
+    def _on_level(self, value: int):
+        if self._active_test and self._active_test[2] is not None:
+            self._active_test[2].setValue(max(0, min(100, int(value))))
+
+    def _on_test_result(self, message: str, good: bool):
+        if not self._active_test:
+            return
+        button, label, meter = self._active_test
+        self._active_test = None
+        button.setEnabled(True)
+        meter.hide()
+        meter.setValue(0)
+        label.setStyleSheet(
+            f"color: {C.PRI if good else C.TEXT_DIM}; background: transparent;"
+        )
+        label.setText(message)
+
+    def _apply_volume(self):
+        if self._volume_slider is None:
+            return
+        import threading
+        value = int(self._volume_slider.value())
+        device = self._out_box.currentData() or ""
+
+        def worker():
+            try:
+                from core.audio_devices import set_output_volume
+                if not set_output_volume(value, device):
+                    print(f"[Audio] Could not set output volume to {value}%.")
+            except Exception as exc:
+                print(f"[Audio] Could not set output volume: {exc}")
+
+        threading.Thread(target=worker, daemon=True, name="mark56-audio-volume").start()
+
+    def _volume_follows_device(self):
+        if self._volume_slider is None:
+            return
+        import threading
+
+        self._volume_request_id += 1
+        request_id = self._volume_request_id
+        device = self._out_box.currentData() or ""
+
+        def worker():
+            try:
+                from core.audio_devices import get_output_volume
+                value = get_output_volume(device)
+            except Exception:
+                value = None
+            self._volume_loaded.emit(request_id, value)
+
+        threading.Thread(
+            target=worker, daemon=True, name="mark56-audio-volume-read"
+        ).start()
+
+    def _on_volume_loaded(self, request_id: int, value):
+        if request_id != self._volume_request_id or self._volume_slider is None:
+            return
+        if value is None:
+            self._volume_slider.setEnabled(False)
+            self._volume_label.setText("—")
+            self._volume_note.setText(
+                "Output volume is unavailable. Check the system audio controls."
+            )
+            return
+
+        value = max(0, min(100, int(value)))
+        self._volume_slider.blockSignals(True)
+        self._volume_slider.setValue(value)
+        self._volume_slider.blockSignals(False)
+        self._volume_slider.setEnabled(True)
+        self._volume_label.setText(f"{value}%")
+        self._volume_note.setText(
+            "Windows: selected-device volume when supported. "
+            "Linux/macOS: system output volume."
+        )
 
     def _apply(self):
         from memory.config_manager import (
             get_input_device, get_output_device,
             save_input_device, save_output_device,
         )
-        new_in  = self._in_box.currentData()  or ""
+        new_in = self._in_box.currentData() or ""
         new_out = self._out_box.currentData() or ""
-        changed = (new_in != get_input_device()) or (new_out != get_output_device())
+        changed = (
+            new_in != get_input_device()
+            or new_out != get_output_device()
+        )
         save_input_device(new_in)
         save_output_device(new_out)
         self.hide()
-        # Only rebuild the session if something actually moved — a no-op Apply
-        # should not cost a reconnect.
         if changed:
             self.picked.emit()
 
