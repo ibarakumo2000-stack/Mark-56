@@ -126,7 +126,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
 
 
     def test_minimizing_full_interface_returns_to_hologram_and_restoring_hides_it(self):
-        source = (ROOT / "ui.py").read_text(encoding="utf-8")
+        source = (ROOT / "gui" / "window.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         main_window = next(
             node for node in tree.body
@@ -145,7 +145,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         self.assertNotIn("app.quit()", change_source)
 
     def test_full_interface_is_configured_to_stay_above_other_windows(self):
-        source = (ROOT / "ui.py").read_text(encoding="utf-8")
+        source = (ROOT / "gui" / "window.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         main_window = next(
             node for node in tree.body
