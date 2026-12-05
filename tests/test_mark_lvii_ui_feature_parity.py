@@ -32,6 +32,13 @@ class MarkLVIIUiFeatureParityTests(unittest.TestCase):
         self.assertIn("def _on_image_open(", window)
         self.assertIn("pixmap.isNull()", window)
 
+    def test_camera_shutdown_restores_the_active_hud_media_surface(self):
+        window = self.read("gui/window.py")
+        self.assertIn('if getattr(self, "_image_on", False):', window)
+        self.assertIn('elif getattr(self, "_video_on", False):', window)
+        self.assertIn("self._hud_cam_stack.setCurrentIndex(3)", window)
+        self.assertIn("self._hud_cam_stack.setCurrentIndex(2)", window)
+
     def test_dev_agent_publishes_live_job_state(self):
         action = self.read("actions/dev_agent.py")
         facade = self.read("ui.py")
