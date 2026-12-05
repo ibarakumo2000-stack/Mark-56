@@ -36,6 +36,7 @@ class FloatingLauncher(QWidget):
         self._background = QColor("#00060a")
         self._large = False
         self._allow_close = False
+        self._open_pending = False
         self._base_size = 156
         self._chat_height = 48
 
@@ -174,8 +175,8 @@ class FloatingLauncher(QWidget):
             finally:
                 self._open_pending = False
 
-        # Run on the next Qt event-loop turn, after the action/menu event unwinds.
-        QTimer.singleShot(0, _open_interface)
+        # Allow the native popup to finish dismissing before the main window is mapped.
+        QTimer.singleShot(60, _open_interface)
 
     def _dispatch_quit(self):
         callback = getattr(self, "on_quit", None)

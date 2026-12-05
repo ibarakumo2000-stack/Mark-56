@@ -172,7 +172,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name == "_dispatch_open"
         )
         dispatch_source = ast.get_source_segment(source, dispatch) or ""
-        self.assertIn("QTimer.singleShot(0, _open_interface)", dispatch_source)
+        self.assertIn("QTimer.singleShot(60, _open_interface)", dispatch_source)
         self.assertIn("self._open_pending = True", dispatch_source)
         self.assertIn("except Exception as exc", dispatch_source)
         self.assertIn("self._open_pending = False", dispatch_source)
@@ -193,6 +193,23 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         self.assertIn("menu.aboutToHide.connect(menu.deleteLater)", context_source)
         self.assertNotIn(".exec(", context_source)
 
+    def test_shared_surface_controller_is_wired_in_both_directions(self):
+        ui_source = (ROOT / "ui.py").read_text(encoding="utf-8")
+        window_source = (ROOT / "gui" / "window.py").read_text(encoding="utf-8")
+        controller_source = (ROOT / "gui" / "surface_controller.py").read_text(encoding="utf-8")
+        self.assertIn("self._surface_controller = SurfaceController(self._win, self.launcher)", ui_source)
+        self.assertIn("self.launcher.on_open = self._show_full_interface", ui_source)
+        self.assertIn("self._win.on_hologram_clicked = self._show_hologram", ui_source)
+        self.assertIn("self._surface_controller.show_interface()", ui_source)
+        self.assertIn("self._surface_controller.show_hologram()", ui_source)
+        self.assertIn('QPushButton("◈  HOLOGRAM")', window_source)
+        self.assertIn('setObjectName("returnToHologramButton")', window_source)
+        self.assertIn("self._hologram_btn.clicked.connect(self._return_to_hologram)", window_source)
+        self.assertIn('getattr(self, "_surface_controller", None)', window_source)
+        self.assertIn("self._verify_interface(generation)", controller_source)
+        self.assertIn("self.launcher.show_launcher()", controller_source)
+        self.assertIn("self.window.hide()", controller_source)
+
     def test_opening_full_interface_hides_hologram_without_quitting_assistant(self):
         source = (ROOT / "ui.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -205,13 +222,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name == "_show_full_interface"
         )
         show_source = ast.get_source_segment(source, show_full) or ""
-        self.assertIn("self._win.setWindowState(", show_source)
-        self.assertIn("WindowState.WindowMinimized", show_source)
-        self.assertIn("self._win.showNormal()", show_source)
-        self.assertIn("self._win.show()", show_source)
-        self.assertIn("self._win.raise_()", show_source)
-        self.assertIn("self._win.activateWindow()", show_source)
-        self.assertIn("self.launcher.hide()", show_source)
+        self.assertIn("self._surface_controller.show_interface()", show_source)
         self.assertNotIn("self._app.quit()", show_source)
 
 
@@ -234,6 +245,36 @@ class FloatingLauncherQtDispatchTests(unittest.TestCase):
     def setUpClass(cls):
         cls._app = QApplication.instance() or QApplication([])
 
+    def test_surface_controller_switches_both_views_without_exiting(self):
+        from PyQt6.QtCore import QEventLoop, QTimer
+        from PyQt6.QtWidgets import QApplication, QWidget
+        from gui.surface_controller import SurfaceController
+
+        app = QApplication.instance() or QApplication([])
+        window = QWidget()
+        launcher = QWidget()
+        launcher.close_quick_chat = lambda: None
+        launcher.show_launcher = launcher.show
+        launcher.setToolTip("test")
+        controller = SurfaceController(window, launcher)
+        try:
+            launcher.show()
+            controller.show_interface()
+            loop = QEventLoop()
+            QTimer.singleShot(220, loop.quit)
+            loop.exec()
+            self.assertTrue(window.isVisible(), "full interface should be visible")
+            self.assertFalse(launcher.isVisible(), "hologram should hide after interface is visible")
+
+            controller.show_hologram()
+            app.processEvents()
+            self.assertFalse(window.isVisible(), "full interface should hide when returning to hologram")
+            self.assertTrue(launcher.isVisible(), "hologram should be visible after switching back")
+        finally:
+            window.close()
+            launcher.close()
+            app.processEvents()
+
     def test_open_interface_signal_runs_on_the_next_qt_event_loop_turn(self):
         launcher = FloatingLauncher()
         calls = []
@@ -243,7 +284,7 @@ class FloatingLauncherQtDispatchTests(unittest.TestCase):
             # The callback must not run synchronously inside QAction dispatch.
             self.assertEqual(calls, [])
             loop = QEventLoop()
-            QTimer.singleShot(40, loop.quit)
+            QTimer.singleShot(180, loop.quit)
             loop.exec()
             self.assertEqual(calls, ["opened"])
         finally:

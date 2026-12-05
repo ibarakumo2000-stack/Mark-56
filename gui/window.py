@@ -63,6 +63,7 @@ class MainWindow(QMainWindow):
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self.on_provider_change = None  # callable: () -> None — reconnect with the selected engine
+        self.on_hologram_clicked = None  # callable: return to the floating assistant face
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
@@ -1183,6 +1184,25 @@ class MainWindow(QMainWindow):
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._date_lbl)
         lay.addLayout(right_col)
+
+        self._hologram_btn = QPushButton("◈  HOLOGRAM")
+        self._hologram_btn.setObjectName("returnToHologramButton")
+        self._hologram_btn.setFixedHeight(32)
+        self._hologram_btn.setMinimumWidth(112)
+        self._hologram_btn.setFont(_sans_font(7.5, True, 0.3))
+        self._hologram_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hologram_btn.setToolTip("Return to the floating JARVIS hologram")
+        self._hologram_btn.setStyleSheet(f"""
+            QPushButton {{
+                color: {C.PRI}; background: {C.PRI_GHO};
+                border: 1px solid {C.PRI_DIM}; border-radius: 9px;
+                padding: 0 10px; font-weight: 700;
+            }}
+            QPushButton:hover {{ color: {C.WHITE}; background: {C.PANEL2}; border-color: {C.PRI}; }}
+            QPushButton:pressed {{ background: {C.PANEL}; }}
+        """)
+        self._hologram_btn.clicked.connect(self._return_to_hologram)
+        lay.addWidget(self._hologram_btn)
         return w
 
     def _style_state_pill(self, state: str) -> None:
@@ -3459,6 +3479,13 @@ class MainWindow(QMainWindow):
         if self.on_interrupt:
             self.on_interrupt()
 
+    def _return_to_hologram(self):
+        callback = getattr(self, "on_hologram_clicked", None)
+        if callable(callback):
+            callback()
+        else:
+            self.write_log("ERR: The floating hologram is not connected in this session.")
+
     def _toggle_mute(self):
         # A deliberate press settles the question: whatever the video did, or is
         # about to do, the user has now said what they want.
@@ -3527,17 +3554,20 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() != QEvent.Type.WindowStateChange:
             return
+        controller = getattr(self, "_surface_controller", None)
         launcher = getattr(self, "_floating_launcher", None)
-        if launcher is None:
-            return
         if self.isMinimized():
-            # Treat the window's minimize button as "switch to hologram":
-            # remove the full interface from the desktop/taskbar while keeping
-            # this MainWindow instance and all assistant services alive.
-            self.hide()
-            launcher.show_launcher()
+            # Treat minimize as a surface switch, not an application shutdown.
+            if controller is not None:
+                controller.window_state_changed(True, self.isVisible())
+            elif launcher is not None:
+                self.hide()
+                launcher.show_launcher()
         elif self.isVisible():
-            launcher.hide()
+            if controller is not None:
+                controller.window_state_changed(False, True)
+            elif launcher is not None:
+                launcher.hide()
 
     def closeEvent(self, event):
         # Closing the main JARVIS window exits the whole application, including

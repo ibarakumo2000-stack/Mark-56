@@ -11,6 +11,7 @@ from gui.widgets import *
 from gui.overlays import *
 from gui.window import MainWindow
 from floating_launcher import FloatingLauncher
+from gui.surface_controller import SurfaceController
 
 class _RootShim:
     def __init__(self, app: QApplication):
@@ -42,6 +43,11 @@ class JarvisUI:
             QColor(C.BG),
         )
         self._win._floating_launcher = self.launcher
+        # One controller owns both surfaces. The hologram's menu and the
+        # command-centre return button call the same transition methods.
+        self._surface_controller = SurfaceController(self._win, self.launcher)
+        self._win._surface_controller = self._surface_controller
+        self._win.on_hologram_clicked = self._show_hologram
         self.launcher.on_command = lambda text: (
             self.on_text_command(text) if callable(self.on_text_command) else None
         )
@@ -57,16 +63,12 @@ class JarvisUI:
             self._win.show()
 
     def _show_full_interface(self):
-        """Restore the existing command centre and move focus back from the hologram."""
-        # Explicitly clear the minimized state before showing: on some window
-        # managers the prior hide() leaves the native window in a minimized state.
-        self._win.setWindowState(self._win.windowState() & ~Qt.WindowState.WindowMinimized)
-        self._win.showNormal()
-        self._win.show()
-        self._win.raise_()
-        self._win.activateWindow()
-        # Hide the launcher only after the main window has been re-shown.
-        self.launcher.hide()
+        """Show the full command centre through the shared surface controller."""
+        self._surface_controller.show_interface()
+
+    def _show_hologram(self):
+        """Return to the floating hologram without closing JARVIS or its session."""
+        self._surface_controller.show_hologram()
 
     def show_launcher_reply(self, text: str):
         self.launcher.set_reply(text)
