@@ -445,7 +445,9 @@ def measure_input(name: str, seconds: float = 3.0, on_level=None) -> dict:
         rate = _RATES.get("input", 16000)
 
         def _callback(indata, _frames, _time_info, _status):
-            samples = np.frombuffer(indata, dtype="int16")
+            # Widen before abs(): int16(-32768) otherwise overflows back
+            # to a negative number and can be missed by the peak detector.
+            samples = np.frombuffer(indata, dtype="int16").astype("int32")
             block = int(np.max(np.abs(samples))) if samples.size else 0
             peak_seen[0] = max(peak_seen[0], block)
             if on_level is not None:
