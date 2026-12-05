@@ -48,7 +48,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         self.assertIn("if full_out:", receive_source)
 
     def test_closing_main_window_exits_launcher_and_application(self):
-        source = (ROOT / "ui.py").read_text(encoding="utf-8")
+        source = (ROOT / "gui" / "window.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         main_window = next(
             node for node in tree.body
@@ -93,16 +93,18 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         self.assertNotIn("QInputDialog", source)
 
     def test_hologram_speech_and_blink_are_driven_by_live_hud_avatar(self):
-        source = (ROOT / "ui.py").read_text(encoding="utf-8")
-        self.assertIn("self.hud.speaking = (state == \"SPEAKING\")", source)
-        self.assertIn("self._win.hud._avatar", source)
+        window_source = (ROOT / "gui" / "window.py").read_text(encoding="utf-8")
+        hud_source = (ROOT / "gui" / "hud.py").read_text(encoding="utf-8")
+        facade_source = (ROOT / "ui.py").read_text(encoding="utf-8")
+        self.assertIn("self.hud.speaking = (state == \"SPEAKING\")", window_source)
+        self.assertIn("self._win.hud._avatar", facade_source)
         avatar_source = (ROOT / "core/avatar.py").read_text(encoding="utf-8")
         self.assertIn("self._blink_at", avatar_source)
         self.assertIn("self._mouth", avatar_source)
         self.assertIn("def step(", avatar_source)
         self.assertIn("def paint(", avatar_source)
-        self.assertIn("if self._avatar is not None:", source)
-        self.assertIn("self._avatar.step(dt, amp, speaking=self.speaking", source)
+        self.assertIn("if self._avatar is not None:", hud_source)
+        self.assertIn("self._avatar.step(dt, amp, speaking=self.speaking", hud_source)
 
     def test_hologram_size_has_persistent_bounded_presets(self):
         source = (ROOT / "floating_launcher.py").read_text(encoding="utf-8")
@@ -126,7 +128,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
 
 
     def test_minimizing_full_interface_returns_to_hologram_and_restoring_hides_it(self):
-        source = (ROOT / "ui.py").read_text(encoding="utf-8")
+        source = (ROOT / "gui" / "window.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         main_window = next(
             node for node in tree.body
@@ -145,7 +147,7 @@ class FloatingLauncherWiringTests(unittest.TestCase):
         self.assertNotIn("app.quit()", change_source)
 
     def test_full_interface_is_configured_to_stay_above_other_windows(self):
-        source = (ROOT / "ui.py").read_text(encoding="utf-8")
+        source = (ROOT / "gui" / "window.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         main_window = next(
             node for node in tree.body

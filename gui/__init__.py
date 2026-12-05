@@ -1,1 +1,1 @@
-"""Mark 56 HUD rendering components."""
+"""Reusable Mark 56 desktop command-centre UI package."""
