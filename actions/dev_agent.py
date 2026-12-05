@@ -448,20 +448,70 @@ def _build_project(
     player=None,
 ) -> str:
 
-    def log(msg: str):
-        print(f"[DevAgent] {msg}")
-        if player:
-            player.write_log(f"[DevAgent] {msg}")
+    job = {
+        "folder": project_name or "New project",
+        "model": f"Gemini {gemini.SMART}",
+        "request": description,
+        "started": time.time(),
+        "finished": None,
+        "status": "planning",
+        "phases": ["planning", "writing", "installing", "testing", "fixing"],
+        "summary": "",
+        "files": {},
+        "steps": [],
+    }
 
+    def publish():
+        if not player:
+            return
+        show = getattr(player, "show_code_job", None)
+        if not callable(show):
+            return
+        try:
+            snapshot = dict(job)
+            snapshot["files"] = {
+                str(path): dict(info) for path, info in job["files"].items()
+            }
+            snapshot["steps"] = list(job["steps"])
+            show(snapshot)
+        except Exception:
+            pass
+
+    def set_phase(status: str, **fields):
+        job["status"] = status
+        job.update(fields)
+        publish()
+
+    def finish(status: str, message: str):
+        job["status"] = status
+        job["summary"] = str(message or "")
+        job["finished"] = time.time()
+        publish()
+
+    def log(msg: str):
+        message = str(msg)
+        print(f"[DevAgent] {message}")
+        job["steps"].append([round(time.time() - job["started"], 1), message])
+        del job["steps"][:-60]
+        if player:
+            try:
+                player.write_log(f"[DevAgent] {message}")
+            except Exception:
+                pass
+        publish()
+
+    publish()
     log("Planning project structure...")
     try:
         plan = _plan_project(description, language)
     except RateLimitError:
         msg = "Rate limit reached, sir. Please try again in a moment."
+        finish("failed", msg)
         if speak: speak(msg)
         return msg
     except ValueError as e:
         msg = f"Planning failed: {e}"
+        finish("failed", msg)
         if speak: speak(msg)
         return msg
 
@@ -475,7 +525,18 @@ def _build_project(
     run_command  = plan.get("run_command", f"python {entry_point}")
     dependencies = plan.get("dependencies", [])
 
+    job["folder"] = proj_name
+    job["files"] = {
+        str(item.get("path")): {
+            "state": "waiting",
+            "action": "create",
+            "what": str(item.get("description") or item.get("purpose") or "")[:110],
+        }
+        for item in files
+        if isinstance(item, dict) and item.get("path")
+    }
     log(f"Project: {proj_name} | Files: {len(files)} | Entry: {entry_point}")
+    set_phase("writing")
 
     def _dep_sort_key(fi: dict) -> int:
         return len(fi.get("imports", []))
@@ -489,6 +550,9 @@ def _build_project(
         if not file_path:
             continue
 
+        if file_path in job["files"]:
+            job["files"][file_path]["state"] = "writing"
+            publish()
         log(f"Writing {file_path}...")
         for attempt in range(2):
             try:
@@ -501,6 +565,9 @@ def _build_project(
                     already_written=file_codes,
                 )
                 file_codes[file_path] = code
+                if file_path in job["files"]:
+                    job["files"][file_path]["state"] = "done"
+                    publish()
                 time.sleep(0.4)
                 break
             except RateLimitError:
@@ -509,24 +576,33 @@ def _build_project(
                     time.sleep(20)
                 else:
                     log(f"Rate limit retry failed for {file_path}, skipping.")
+                    if file_path in job["files"]:
+                        job["files"][file_path]["state"] = "failed"
+                        publish()
             except Exception as e:
                 log(f"Failed to write {file_path}: {e}")
+                if file_path in job["files"]:
+                    job["files"][file_path]["state"] = "failed"
+                    publish()
                 break
 
     if not file_codes:
         msg = "I could not write any project files, sir."
+        finish("failed", msg)
         if speak: speak(msg)
         return msg
 
     if dependencies:
+        set_phase("installing")
         install_result = _install_dependencies(dependencies, project_dir)
         log(install_result)
 
     _open_vscode(project_dir)
 
     last_output   = ""
-    auto_installs = 0  
+    auto_installs = 0
 
+    set_phase("testing")
     for attempt in range(1, MAX_FIX_ATTEMPTS + 1):
         log(f"Running project (attempt {attempt}/{MAX_FIX_ATTEMPTS})...")
         last_output = _run_project(run_command, project_dir, timeout)
@@ -538,6 +614,7 @@ def _build_project(
                 f"Built in {attempt} attempt{'s' if attempt > 1 else ''}. "
                 f"Saved to: {project_dir}"
             )
+            finish("done", msg)
             if speak: speak(msg)
             return f"{msg}\n\nOutput:\n{last_output}"
 
@@ -553,6 +630,7 @@ def _build_project(
                 time.sleep(1)
                 continue
 
+        set_phase("fixing")
         log(f"Fixing errors (type: {error_type})...")
         try:
             updated = _fix_files(
@@ -565,9 +643,15 @@ def _build_project(
                 entry_point=entry_point,
             )
             file_codes.update(updated)
+            for fixed_path in updated:
+                if fixed_path in job["files"]:
+                    job["files"][fixed_path]["state"] = "done"
+            publish()
+            set_phase("testing")
             time.sleep(1)
         except RateLimitError:
             msg = "Rate limit reached during fix. Project saved, check it manually in VSCode."
+            finish("failed", msg)
             if speak: speak(msg)
             return msg
         except Exception as e:
@@ -577,6 +661,7 @@ def _build_project(
         f"I couldn't fully fix '{proj_name}' after {MAX_FIX_ATTEMPTS} attempts, sir. "
         f"Project is saved at {project_dir} — open it in VSCode and check manually."
     )
+    finish("failed", msg)
     if speak: speak(msg)
     return f"{msg}\n\nLast error:\n{last_output[:600]}"
 
