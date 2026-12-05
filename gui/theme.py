@@ -62,7 +62,7 @@ from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QMessageBox, QInputDialog,
+    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider, QMessageBox, QInputDialog,
 )
 
 from floating_launcher import FloatingLauncher
