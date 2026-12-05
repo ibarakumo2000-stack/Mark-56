@@ -39,7 +39,7 @@ class MarkLVIIUiFeatureParityTests(unittest.TestCase):
 
         self.assertIn('getattr(player, "show_code_job", None)', action)
         self.assertIn("def show_code_job(", facade)
-        self.assertIn("_codejob_sig = pyqtSignal(object)", window)
+        self.assertRegex(window, r"_codejob_sig\s*=\s*pyqtSignal\(object\)")
         self.assertIn("self._codejob_sig.connect(self._show_code_job)", window)
         self.assertIn("def _show_code_job(", window)
         self.assertIn('"finished": None', action)
