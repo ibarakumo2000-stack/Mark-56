@@ -6,7 +6,7 @@ Qt stylesheet; individual panels may still add their specialised HUD styling.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QRectF
+from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QFont, QPolygonF
 
 from gui.theme import C, _mono, _sans
