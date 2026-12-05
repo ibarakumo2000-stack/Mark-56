@@ -11,6 +11,8 @@ class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
+    _codejob_sig    = pyqtSignal(object)     # coding-agent progress snapshot
+    _image_open_sig = pyqtSignal(str, str)   # local still image path and title
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
     _cam_stream_sig = pyqtSignal(bool)       # True=start live stream, False=stop
@@ -259,6 +261,41 @@ class MainWindow(QMainWindow):
         self._hud_cam_stack.addWidget(_cam_cont)
         self._hud_cam_stack.addWidget(self._video_cont)
 
+        # Still images share the media stack with the HUD, camera and video.
+        # This page is independent of Qt Multimedia, so generated images remain
+        # viewable even on systems where video codecs are not installed.
+        self._image_cont = QWidget()
+        self._image_cont.setStyleSheet(f"background: {C.BG};")
+        image_layout = QVBoxLayout(self._image_cont)
+        image_layout.setContentsMargins(8, 6, 8, 8)
+        image_layout.setSpacing(4)
+        image_header = QHBoxLayout()
+        self._image_title_lbl = QLabel("◧  IMAGE")
+        self._image_title_lbl.setFont(QFont(_mono(), 9, QFont.Weight.Bold))
+        self._image_title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        image_header.addWidget(self._image_title_lbl)
+        image_header.addStretch()
+        image_close = QPushButton("✕  CLOSE")
+        image_close.setFont(QFont(_mono(), 8, QFont.Weight.Bold))
+        image_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        image_close.setStyleSheet(
+            f"QPushButton {{ color: {C.TEXT_DIM}; background: transparent; border: none; padding: 2px 6px; }}"
+            f"QPushButton:hover {{ color: {C.PRI}; }}"
+        )
+        image_close.clicked.connect(self._on_video_close)
+        image_header.addWidget(image_close)
+        image_layout.addLayout(image_header)
+        self._image_label = QLabel("No image is open")
+        self._image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._image_label.setStyleSheet("background: #000; color: #607080;")
+        self._image_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        image_layout.addWidget(self._image_label, 1)
+        self._image_pixmap = QPixmap()
+        self._image_on = False
+        self._hud_cam_stack.addWidget(self._image_cont)
+
         self._center_split = QSplitter(Qt.Orientation.Vertical)
         self._center_split.setStyleSheet(f"""
             QSplitter::handle {{
@@ -310,6 +347,8 @@ class MainWindow(QMainWindow):
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
         self._content_sig.connect(self._show_content)
+        self._codejob_sig.connect(self._show_code_job)
+        self._image_open_sig.connect(self._on_image_open)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
@@ -460,6 +499,10 @@ class MainWindow(QMainWindow):
         # A video and the live camera cannot share the centre of the HUD.
         self._cam_stop.set()
 
+        self._image_on = False
+        self._image_pixmap = QPixmap()
+        self._image_label.clear()
+        self._video_mute_btn.setVisible(True)
         self._video_title.setText(f"▶  {(title or 'VIDEO')[:44].upper()}")
         self._video_split = bool(audio_source)
         self._set_video_muted(bool(muted))
@@ -478,6 +521,55 @@ class MainWindow(QMainWindow):
         if self._video_split:
             self._video_sound.play()
             self._video_sync.start()
+
+    def _on_image_open(self, path: str, title: str = "") -> None:
+        """Show a local still image in the central media surface."""
+        image_path = Path(str(path or "")).expanduser()
+        if not image_path.is_file():
+            self.write_log(f"ERR: Image file was not found: {image_path}")
+            return
+        pixmap = QPixmap(str(image_path))
+        if pixmap.isNull():
+            self.write_log(
+                f"ERR: Could not read image '{image_path.name}'. "
+                "This image format may not be supported by Qt."
+            )
+            return
+
+        # Stop competing centre surfaces and release any active video resources.
+        self._cam_stop.set()
+        if self._video_sync:
+            self._video_sync.stop()
+        for player in (self._video_player, self._video_sound):
+            if player:
+                player.stop()
+                player.setSource(QUrl())
+        self._video_split = False
+        self._video_on = False
+        self._image_pixmap = pixmap
+        self._image_on = True
+        self._image_title_lbl.setText(f"◧  {(title or image_path.name)[:48]}")
+        self._image_label.setText("")
+        self._set_video_muted(True)
+        self._video_mute_btn.setVisible(False)
+        self._hud_cam_stack.setCurrentIndex(3)
+        self._fit_image()
+        self._sync_mic_for_video()
+
+    def _fit_image(self, *_args) -> None:
+        """Fit the original still image into the available media viewport."""
+        if not getattr(self, "_image_on", False) or self._image_pixmap.isNull():
+            return
+        width = max(1, self._image_label.width() - 12)
+        height = max(1, self._image_label.height() - 12)
+        self._image_label.setPixmap(
+            self._image_pixmap.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
 
     def _fit_video(self, *_a) -> None:
         """Size the picture to the panel, keeping its shape."""
@@ -506,6 +598,10 @@ class MainWindow(QMainWindow):
                 p.setSource(QUrl())
         self._video_split = False
         self._video_on = False
+        self._image_on = False
+        self._image_pixmap = QPixmap()
+        self._image_label.clear()
+        self._video_mute_btn.setVisible(True)
         self._hud_cam_stack.setCurrentIndex(0)
         self._sync_mic_for_video()      # gives the microphone back
 
@@ -1000,6 +1096,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_ctrl_drawer') and self._ctrl_drawer.isVisible():
             self._position_ctrl_drawer()
         self._fit_video()
+        if getattr(self, "_image_on", False):
+            self._fit_image()
 
     def _push_metrics(self) -> None:
         """Feed the latest readings to whichever look is on screen."""
@@ -2253,6 +2351,119 @@ class MainWindow(QMainWindow):
         if first_show:
             total = self._center_split.height()
             self._center_split.setSizes([max(total - 220, 120), 220])
+
+    # ── live coding-agent progress ──────────────────────────────────────────
+
+    _JOB_STATES = {
+        "waiting": ("TEXT_DIM", "○"),
+        "writing": ("PRI", "✎"),
+        "done": ("GREEN", "✓"),
+        "fixing": ("ACC2", "↻"),
+        "skipped": ("TEXT_DIM", "–"),
+        "failed": ("RED", "✕"),
+        "broken": ("RED", "!"),
+    }
+    _JOB_PHASES = ("planning", "writing", "installing", "testing", "fixing")
+
+    def _show_code_job(self, job: dict) -> None:
+        """Render a coding-agent snapshot in the existing content panel."""
+        if not isinstance(job, dict) or not job:
+            return
+        escape = self._esc
+        phases = list(job.get("phases") or self._JOB_PHASES)
+        status = str(job.get("status") or "")
+        finished = job.get("finished")
+        try:
+            started = float(job.get("started") or time.time())
+        except (TypeError, ValueError):
+            started = time.time()
+        try:
+            elapsed = max(0.0, float(finished or time.time()) - started)
+        except (TypeError, ValueError):
+            elapsed = 0.0
+
+        current_phase = phases.index(status) if status in phases else -1
+        phase_html = []
+        for index, phase in enumerate(phases):
+            colour = C.GREEN if index < current_phase else (
+                C.PRI if index == current_phase else C.TEXT_DIM
+            )
+            marker = "●" if index <= current_phase else "○"
+            phase_html.append(
+                f'<span style="color:{colour};">{marker} {escape(str(phase)).upper()}</span>'
+            )
+        if finished:
+            colour = C.GREEN if status == "done" else (
+                C.RED if status in ("failed", "broken") else C.ACC2
+            )
+            phase_html.append(
+                f'<span style="color:{colour};"><b>● {escape(status.upper())}</b></span>'
+            )
+
+        parts = [
+            f'<div style="color:{C.TEXT}; font-family:{_mono()};">',
+            f'<div style="color:{C.TEXT_DIM};">{" &nbsp; ".join(phase_html)}'
+            f' &nbsp; · &nbsp; {elapsed:.0f}s</div>',
+            f'<div style="margin-top:6px;"><span style="color:{C.TEXT_DIM};">REQUEST </span>'
+            f'{escape(job.get("request", ""))}</div>',
+        ]
+        if job.get("summary"):
+            parts.append(
+                f'<div style="color:{C.TEXT}; border-left:2px solid {C.PRI};'
+                f' padding-left:8px; margin:8px 0;">{escape(job["summary"])}</div>'
+            )
+
+        files = job.get("files") or {}
+        if isinstance(files, dict) and files:
+            parts.append(
+                f'<div style="color:{C.TEXT_DIM}; margin-top:6px;">FILES</div>'
+            )
+            for path, entry in list(files.items())[:60]:
+                entry = entry if isinstance(entry, dict) else {}
+                state = str(entry.get("state") or "waiting")
+                colour_name, marker = self._JOB_STATES.get(
+                    state, ("TEXT_DIM", "·")
+                )
+                colour = getattr(C, colour_name, C.TEXT)
+                action = "new " if entry.get("action") == "create" else ""
+                description = str(entry.get("what") or "")[:110]
+                parts.append(
+                    f'<div><span style="color:{colour};">{marker}</span> '
+                    f'<span style="color:{C.TEXT};">{escape(path)}</span> '
+                    f'<span style="color:{C.TEXT_DIM};">{action}{escape(description)}</span></div>'
+                )
+
+        steps = job.get("steps") or []
+        if steps:
+            parts.append(
+                f'<div style="color:{C.TEXT_DIM}; margin-top:8px;">LATEST STEPS</div>'
+            )
+            for step in list(steps)[-14:][::-1]:
+                try:
+                    stamp, message = step[0], step[1]
+                    line = f"{float(stamp):5.1f}s  {message}"
+                except (TypeError, ValueError, IndexError):
+                    line = str(step)
+                parts.append(f'<div>{escape(line)}</div>')
+        parts.append("</div>")
+
+        title = (
+            f"CODE AGENT — {job.get('folder') or 'PROJECT'}"
+            f" · {job.get('model') or 'AUTO'}"
+        )[:48]
+        first_show = not self._content_panel.isVisible()
+        self._content_title_lbl.setText(title)
+        self._content_ts_lbl.setText(time.strftime("%H:%M:%S"))
+        scrollbar = self._content_display.verticalScrollBar()
+        old_scroll = 0 if first_show else scrollbar.value()
+        self._content_display.setHtml("".join(parts))
+        scrollbar.setValue(old_scroll)
+        if first_show:
+            self.hud.glance(0.0, -0.85, hold=1.3)
+        self._content_panel.show()
+        if first_show:
+            total = self._center_split.height()
+            self._center_split.setSizes([max(total - 250, 120), 250])
 
     # ── document review ──────────────────────────────────────────────────────
     # Rendered as rich text into the content panel that already exists, rather
