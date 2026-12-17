@@ -65,5 +65,5 @@ class TradingIntelligenceTests(unittest.TestCase):
         self.assertIn("Unsupported action", trading.run({"action": "execute_live"}))
 
 
-if __import__("__main__").__name__ == "__main__":
+if __name__ == "__main__":
     unittest.main()
