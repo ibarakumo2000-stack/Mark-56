@@ -100,10 +100,11 @@ def _patterns(cs: list[dict]) -> list[str]:
             found.append("bearish_engulfing")
         if c["high"] < p["high"] and c["low"] > p["low"]:
             found.append("inside_bar")
-            if len(cs) >= 3:
-                mother = cs[-3]
-                # A false breakout is only flagged when the latest candle sweeps
-                # beyond the mother range and closes back inside it.
+        # The prior candle must be an inside bar; the current candle then
+        # sweeps the mother-bar boundary and closes back inside.
+        if len(cs) >= 3:
+            mother, inside = cs[-3], cs[-2]
+            if inside["high"] < mother["high"] and inside["low"] > mother["low"]:
                 if c["high"] > mother["high"] and c["close"] < mother["high"]:
                     found.append("bearish_inside_bar_false_breakout")
                 if c["low"] < mother["low"] and c["close"] > mother["low"]:
